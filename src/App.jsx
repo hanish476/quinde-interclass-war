@@ -1,257 +1,218 @@
-import React, { useState, useEffect } from 'react';
-import { Send, User, Mail, School, CheckCircle, AlertCircle, Loader2 } from 'lucide-react';
+import { useEffect, useRef, useState } from "react";
+import { Camera, Download, RotateCcw, X } from "lucide-react";
 
+export default function ProfileCapture() {
+  const videoRef = useRef(null);
+  const canvasRef = useRef(null);
+  const [imageUrl, setImageUrl] = useState(null);
+  const [isStreamReady, setIsStreamReady] = useState(false);
+  const [flash, setFlash] = useState(false);
 
-const MOCK_DATA = {
-  programs: [
-    {
-      "name": "Little Talent",
-      "classes": [1, 2, 3],
-      "studentsPerClass": 4
-    },
-    {
-      "name": "Junior Talent",
-      "classes": [4, 5, 6],
-      "studentsPerClass": 4
-    },
-    {
-      "name": "Master Talent",
-      "classes": [7, 8, 9, 10],
-      "studentsPerClass": 1
-    }
-  ]
-};
-
-const GOOGLE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbySPPnTAhMt3ziISVW8TmDyAY7M--PUlA5uX2cxCtDbdo7NaUPN-JJpsiCblzvUpDvxWg/exec'
-
-const App = () => {
-  const [selectedClass, setSelectedClass] = useState('');
-  const [program, setProgram] = useState(null);
-  const [studentFields, setStudentFields] = useState([]);
-  const [formData, setFormData] = useState({});
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [submitMessage, setSubmitMessage] = useState('');
-  const [messageType, setMessageType] = useState(''); // 'success' or 'error'
-
+  // 1. Setup Camera
   useEffect(() => {
-    if (selectedClass) {
-      const matchedProgram = MOCK_DATA.programs.find(p => p.classes.includes(parseInt(selectedClass)));
-      
-      if (matchedProgram) {
-        setProgram(matchedProgram);
-        const numStudents = matchedProgram.studentsPerClass;
-        const newFields = Array.from({ length: numStudents }, (_, i) => `student${i + 1}`);
-        setStudentFields(newFields);
+    let stream = null;
 
-        // Initialize form data for new fields
-        const newFormData = { class: selectedClass, program: matchedProgram.name };
-        newFields.forEach(field => {
-          newFormData[`${field}_name`] = '';
-          newFormData[`${field}_email`] = '';
+    async function setupCamera() {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: "user",
+            width: { ideal: 1280 }, // Request higher resolution for crispness
+            height: { ideal: 720 },
+          },
         });
-        setFormData(newFormData);
+        
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          videoRef.current.onloadedmetadata = () => {
+            setIsStreamReady(true);
+          };
+        }
+      } catch (error) {
+        console.error("Camera error:", error);
+        alert("Could not access camera. Please check permissions.");
       }
-    } else {
-      setProgram(null);
-      setStudentFields([]);
-      setFormData({});
     }
-  }, [selectedClass]);
 
-  const handleInputChange = (e) => {
-    const { name, value } = e.target;
-    setFormData(prev => ({ ...prev, [name]: value }));
+    if (!imageUrl) {
+      setupCamera();
+    }
+
+    // Cleanup function to stop camera when component unmounts or image is taken
+    return () => {
+      if (stream) {
+        stream.getTracks().forEach((track) => track.stop());
+      }
+    };
+  }, [imageUrl]);
+
+  // 2. Capture & Crop Logic
+  const captureImage = () => {
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+
+    if (!video || !canvas) return;
+
+    // Flash Effect
+    setFlash(true);
+    setTimeout(() => setFlash(false), 150);
+
+    const size = 800; // High resolution output
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext("2d");
+
+    // Clean slate
+    ctx.clearRect(0, 0, size, size);
+
+    // 2a. Create Circular Clip
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(size / 2, size / 2, size / 2, 0, Math.PI * 2);
+    ctx.closePath();
+    ctx.clip();
+
+    // 2b. Smart Center Crop (Object-Fit: Cover logic)
+    // This prevents the image from looking squashed
+    const vWidth = video.videoWidth;
+    const vHeight = video.videoHeight;
+    const aspect = vWidth / vHeight;
+    
+    let drawWidth, drawHeight, startX, startY;
+
+    if (aspect > 1) { 
+      // Video is wider than square
+      drawHeight = size;
+      drawWidth = size * aspect;
+      startX = -(drawWidth - size) / 2;
+      startY = 0;
+    } else {
+      // Video is taller than square
+      drawWidth = size;
+      drawHeight = size / aspect;
+      startX = 0;
+      startY = -(drawHeight - size) / 2;
+    }
+
+    ctx.drawImage(video, startX, startY, drawWidth, drawHeight);
+    ctx.restore();
+
+    // 2c. Add a subtle inner border to the PNG (optional polish)
+    ctx.beginPath();
+    ctx.arc(size / 2, size / 2, (size / 2) - 2, 0, Math.PI * 2);
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = "rgba(255,255,255,0.1)";
+    ctx.stroke();
+
+    const dataUrl = canvas.toDataURL("image/png");
+    setImageUrl(dataUrl);
   };
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setIsSubmitting(true);
-    setSubmitMessage('');
-    setMessageType('');
-
-    // Create form data for Google Apps Script (handling CORS mostly)
-    // Note: In some preview environments, direct fetch to Google Scripts 
-    // might be blocked by strict iframe policies. 
-    try {
-      // Using 'no-cors' mode often helps with Google Scripts when you don't need the response body
-      // But your script returns JSON, so we try standard CORS first.
-      const response = await fetch(GOOGLE_SCRIPT_URL, {
-        method: 'POST',
-       mode: 'no-cors', // Uncomment if standard CORS fails silently
-        body: JSON.stringify(formData)
-      });
-    console.log("Response:", response);
-  
-    } catch (error) {
-      console.error("Submission Error:", error);
-      // Fallback success for demo purposes if the API key/URL is invalid in this preview
-      // Remove this block in production
-      if (error.message.includes("Failed to fetch")) {
-         setSubmitMessage('Connection Error: Could not reach Google Script (CORS/Network). Ensure your Web App is deployed as "Anyone".');
-         setMessageType('error');
-      } else {
-        setSubmitMessage('Error: ' + error.message);
-        setMessageType('error');
-      }
-    } finally {
-      setIsSubmitting(false);
-    }
+  const handleRetake = () => {
+    setImageUrl(null);
+    setIsStreamReady(false);
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 py-12 px-4 sm:px-6 lg:px-8 font-sans">
-      <div className="max-w-3xl mx-auto bg-white p-8 rounded-2xl shadow-xl border border-slate-100">
-        
-        <div className="text-center mb-10">
-          <div className="bg-blue-100 w-16 h-16 mx-auto rounded-full flex items-center justify-center mb-4">
-             <School className="w-8 h-8 text-blue-600" />
-          </div>
-          <h1 className="text-3xl font-bold text-slate-800">Student Registration</h1>
-          <p className="text-slate-500 mt-2">Enroll students into the academic database</p>
-        </div>
-        
-        <form onSubmit={handleSubmit} className="space-y-8">
-          {/* Class Selection Section */}
-          <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
-            <label htmlFor="classSelect" className="block text-sm font-bold text-slate-700 mb-2">
-              Select Academic Class
-            </label>
-            <div className="relative">
-              <select
-                id="classSelect"
-                value={selectedClass}
-                onChange={(e) => setSelectedClass(e.target.value)}
-                className="w-full pl-4 pr-10 py-3 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 appearance-none bg-white transition-all"
-                required
-              >
-                <option value="">-- Choose a Class --</option>
-                {Array.from({ length: 10 }, (_, i) => (
-                  <option key={i + 1} value={i + 1}>Class {i + 1}</option>
-                ))}
-              </select>
-              <div className="absolute inset-y-0 right-0 flex items-center px-3 pointer-events-none text-slate-500">
-                <svg className="w-4 h-4 fill-current" viewBox="0 0 20 20"><path d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" /></svg>
-              </div>
-            </div>
-          </div>
+    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col items-center justify-center p-6 font-sans selection:bg-teal-500 selection:text-white">
+      
+      {/* Header */}
+      <div className="mb-8 text-center space-y-2">
+        <h1 className="text-3xl font-light tracking-tight text-white">
+          Profile <span className="text-teal-400 font-medium">Capture</span>
+        </h1>
+        <p className="text-zinc-400 text-sm">Align your face within the circle</p>
+      </div>
 
-          {/* Program Info Card */}
-          {program && (
-            <div className="bg-blue-50 p-5 rounded-xl border border-blue-200 flex flex-col sm:flex-row justify-between items-center animate-in fade-in slide-in-from-top-4 duration-300">
-              <div>
-                <p className="text-sm font-semibold text-blue-600 uppercase tracking-wide">Selected Program</p>
-                <p className="text-2xl font-bold text-blue-900 mt-1">{program.name}</p>
-              </div>
-              <div className="mt-4 sm:mt-0 bg-white px-4 py-2 rounded-lg shadow-sm text-center">
-                <span className="block text-xs text-gray-500">Required Students</span>
-                <span className="block text-xl font-bold text-blue-600">{program.studentsPerClass}</span>
-              </div>
-            </div>
-          )}
+      {/* Main Card Area */}
+      <div className="relative bg-zinc-900/50 border border-zinc-800 p-8 rounded-3xl shadow-2xl backdrop-blur-sm max-w-md w-full flex flex-col items-center">
+        
+        {/* FLASH OVERLAY */}
+        <div 
+          className={`absolute inset-0 bg-white z-50 pointer-events-none transition-opacity duration-300 rounded-3xl ${flash ? 'opacity-100' : 'opacity-0'}`} 
+        />
 
-          {/* Student Fields */}
-          {studentFields.length > 0 && (
-            <div className="space-y-6 animate-in fade-in duration-500">
-              <div className="flex items-center pb-2 border-b border-slate-200">
-                <User className="w-5 h-5 text-slate-400 mr-2" />
-                <h2 className="text-xl font-semibold text-slate-800">Student Details</h2>
-              </div>
-              
-              {studentFields.map((field, index) => (
-                <div key={field} className="bg-slate-50 p-6 rounded-xl border border-slate-200 transition-all hover:shadow-md">
-                  <h3 className="font-semibold text-slate-600 mb-4 flex items-center">
-                    <span className="bg-slate-200 w-6 h-6 rounded-full flex items-center justify-center text-xs mr-2 text-slate-600">{index + 1}</span>
-                    Student {index + 1}
-                  </h3>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-500 uppercase mb-1 ml-1">
-                        Full Name
-                      </label>
-                      <div className="relative">
-                        <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                          <User className="h-4 w-4 text-gray-400" />
-                        </div>
-                        <input
-                          type="text"
-                          name={`${field}_name`}
-                          value={formData[`${field}_name`] || ''}
-                          onChange={handleInputChange}
-                          placeholder="John Doe"
-                          className="w-full pl-10 pr-3 py-2 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 transition-colors"
-                          required
-                        />
-                      </div>
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-500 uppercase mb-1 ml-1">
-                        Email Address
-                      </label>
-                      <div className="relative">
-                         <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                          <Mail className="h-4 w-4 text-gray-400" />
-                        </div>
-                        <input
-                          type="email"
-                          name={`${field}_email`}
-                          value={formData[`${field}_email`] || ''}
-                          onChange={handleInputChange}
-                          placeholder="john@example.com"
-                          className="w-full pl-10 pr-3 py-2 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 transition-colors"
-                          required
-                        />
-                      </div>
-                    </div>
-                  </div>
+        {/* --- VIEW 1: CAMERA STREAM --- */}
+        {!imageUrl && (
+          <>
+            <div className="relative w-72 h-72 mb-8 group">
+              {/* Loading State */}
+              {!isStreamReady && (
+                <div className="absolute inset-0 flex items-center justify-center bg-zinc-900 rounded-full border-2 border-zinc-800 z-10">
+                  <div className="w-8 h-8 border-t-2 border-teal-500 rounded-full animate-spin"></div>
                 </div>
-              ))}
-            </div>
-          )}
-
-          {/* Submit Button */}
-          <div className="pt-4">
-            <button
-              type="submit"
-              disabled={!program || isSubmitting}
-              className={`w-full py-4 px-6 rounded-xl text-white font-bold text-lg shadow-lg flex items-center justify-center space-x-2 transition-all transform active:scale-95 ${
-                !program || isSubmitting
-                  ? 'bg-slate-400 cursor-not-allowed shadow-none'
-                  : 'bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 hover:shadow-xl'
-              }`}
-            >
-              {isSubmitting ? (
-                <>
-                  <Loader2 className="w-5 h-5 animate-spin" />
-                  <span>Submitting...</span>
-                </>
-              ) : (
-                <>
-                  <Send className="w-5 h-5" />
-                  <span>Submit Registration</span>
-                </>
               )}
-            </button>
-          </div>
-        </form>
+              
+              {/* Video Feed */}
+              <video
+                ref={videoRef}
+                autoPlay
+                playsInline
+                muted
+                className={`w-full h-full object-cover rounded-full border-4 border-zinc-800 shadow-inner transition-opacity duration-500 ${isStreamReady ? 'opacity-100' : 'opacity-0'}`}
+              />
 
-        {/* Status Messages */}
-        {submitMessage && (
-          <div className={`mt-6 p-4 rounded-lg flex items-start space-x-3 animate-in slide-in-from-bottom-2 ${
-            messageType === 'success' 
-              ? 'bg-green-50 border border-green-200 text-green-800' 
-              : 'bg-red-50 border border-red-200 text-red-800'
-          }`}>
-            {messageType === 'success' ? (
-              <CheckCircle className="w-5 h-5 mt-0.5 flex-shrink-0 text-green-600" />
-            ) : (
-              <AlertCircle className="w-5 h-5 mt-0.5 flex-shrink-0 text-red-600" />
-            )}
-            <p className="font-medium">{submitMessage}</p>
+              {/* Guide Overlay (Visual Aid) */}
+              <div className="absolute inset-0 rounded-full border border-teal-500/30 pointer-events-none shadow-[0_0_30px_rgba(20,184,166,0.2)]"></div>
+              
+              {/* Corner accents for "Tech" feel */}
+              <div className="absolute -top-2 -left-2 w-6 h-6 border-t-2 border-l-2 border-teal-500 rounded-tl-lg"></div>
+              <div className="absolute -top-2 -right-2 w-6 h-6 border-t-2 border-r-2 border-teal-500 rounded-tr-lg"></div>
+              <div className="absolute -bottom-2 -left-2 w-6 h-6 border-b-2 border-l-2 border-teal-500 rounded-bl-lg"></div>
+              <div className="absolute -bottom-2 -right-2 w-6 h-6 border-b-2 border-r-2 border-teal-500 rounded-br-lg"></div>
+            </div>
+
+            <button
+              onClick={captureImage}
+              disabled={!isStreamReady}
+              className="group relative flex items-center justify-center w-16 h-16 bg-white rounded-full shadow-lg transition-all hover:scale-110 hover:shadow-teal-500/50 active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <div className="w-14 h-14 border-2 border-zinc-200 rounded-full group-hover:border-teal-500 transition-colors"></div>
+              <Camera className="w-6 h-6 text-zinc-900 absolute" />
+            </button>
+          </>
+        )}
+
+        {/* --- VIEW 2: RESULT PREVIEW --- */}
+        {imageUrl && (
+          <div className="flex flex-col items-center w-full animate-in fade-in zoom-in duration-300">
+            
+            <div className="relative w-64 h-64 mb-8">
+               <img
+                src={imageUrl}
+                alt="Captured Profile"
+                className="w-full h-full rounded-full border-4 border-zinc-800 shadow-2xl object-cover"
+              />
+              {/* Success Checkmark Badge */}
+              <div className="absolute bottom-2 right-2 bg-teal-500 text-zinc-950 p-2 rounded-full shadow-lg">
+                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" d="M5 13l4 4L19 7"></path></svg>
+              </div>
+            </div>
+
+            <div className="flex gap-4 w-full">
+              <button
+                onClick={handleRetake}
+                className="flex-1 flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-zinc-800 text-zinc-300 hover:bg-zinc-700 hover:text-white transition-all font-medium"
+              >
+                <RotateCcw className="w-4 h-4" />
+                Retake
+              </button>
+              
+              <a
+                href={imageUrl}
+                download={`profile-pic-${Date.now()}.png`}
+                className="flex-1 flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-teal-500 text-zinc-950 hover:bg-teal-400 transition-all font-bold shadow-lg shadow-teal-900/20"
+              >
+                <Download className="w-4 h-4" />
+                Save
+              </a>
+            </div>
           </div>
         )}
       </div>
+
+      {/* Hidden Canvas for processing */}
+      <canvas ref={canvasRef} className="hidden" />
     </div>
   );
-};
-
-export default App;
+}
